@@ -22,6 +22,11 @@ public class ShadowSystemPropertiesTest {
   }
 
   @Test
+  public void getWithNullDefault_returnsEmptyString() {
+    assertThat(SystemProperties.get("non_existent_key", null)).isEmpty();
+  }
+
+  @Test
   public void getBoolean() {
     ShadowSystemProperties.override("false_1", "0");
     ShadowSystemProperties.override("false_2", "n");
@@ -51,12 +56,6 @@ public class ShadowSystemPropertiesTest {
 
   // The following readPropFromJarNotClassPathXX tests check build.prop is loaded from appropriate
   // android-all jar instead of loading build.prop from classpath aka LATEST_SDK.
-
-  @Test
-  @Config(sdk = 23)
-  public void readPropFromJarNotClassPath23() {
-    assertThat(SystemProperties.getInt("ro.build.version.sdk", 0)).isEqualTo(23);
-  }
 
   @Test
   @Config(sdk = 24)

@@ -1,7 +1,6 @@
 package org.robolectric.shadows;
 
 import static android.os.Build.VERSION_CODES.BAKLAVA;
-import static android.os.Build.VERSION_CODES.M;
 import static android.os.Build.VERSION_CODES.VANILLA_ICE_CREAM;
 import static com.google.common.base.Preconditions.checkState;
 import static org.robolectric.RuntimeEnvironment.getApiLevel;
@@ -19,6 +18,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.annotation.concurrent.GuardedBy;
+import org.robolectric.annotation.Filter;
+import org.robolectric.annotation.Filter.Order;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.annotation.LooperMode;
@@ -26,7 +27,6 @@ import org.robolectric.annotation.RealObject;
 import org.robolectric.res.android.NativeObjRegistry;
 import org.robolectric.shadow.api.Shadow;
 import org.robolectric.shadows.ShadowMessage.MessageReflector;
-import org.robolectric.shadows.ShadowPausedSystemClock.Listener;
 import org.robolectric.util.Scheduler;
 import org.robolectric.util.reflector.Accessor;
 import org.robolectric.util.reflector.Direct;
@@ -47,7 +47,7 @@ public class ShadowPausedMessageQueue extends ShadowMessageQueue {
   private static final NativeObjRegistry<ShadowPausedMessageQueue> nativeQueueRegistry =
       new NativeObjRegistry<>(ShadowPausedMessageQueue.class);
   private ShadowPausedSystemClock.Listener clockListener;
-  private final AtomicReference<Exception> uncaughtExceptionRef = new AtomicReference<>(null);
+  private final AtomicReference<Throwable> uncaughtExceptionRef = new AtomicReference<>(null);
 
   private final Object poller = new Object();
 
@@ -70,34 +70,30 @@ public class ShadowPausedMessageQueue extends ShadowMessageQueue {
 
   // shadow constructor instead of nativeInit because nativeInit signature has changed across SDK
   // versions
-  @Implementation
+  @Filter(order = Order.AFTER)
   protected void __constructor__(boolean quitAllowed) {
-    reflector(MessageQueueReflector.class, realQueue).__constructor__(quitAllowed);
     long ptr = nativeQueueRegistry.register(this);
     reflector(MessageQueueReflector.class, realQueue).setPtr(ptr);
     clockListener =
-        new Listener() {
-          @Override
-          public void onClockAdvanced(Duration advancedBy) {
-            synchronized (poller) {
-              if (isPolling) {
-                pollTimeout -= advancedBy.toMillis();
-                // only wake up the Looper thread if needed to reduce contention if many
-                // Looper threads are active
-                if (pollTimeout <= 0) {
-                  nativeWake(ptr);
-                }
-              } else {
-                // There can be a race condition between the clock advances and a new delayed
-                // message getting posted.
-                // To protect against this, ensure the next call to nativePollOnce does not block.
-                // In the worst case this will just result in an extra no-op loopOnce for the Looper
-                // thread
-                pendingWake = true;
+        advancedBy -> {
+          synchronized (poller) {
+            if (isPolling) {
+              pollTimeout -= advancedBy.toMillis();
+              // only wake up the Looper thread if needed to reduce contention if many
+              // Looper threads are active
+              if (pollTimeout <= 0) {
+                nativeWake(ptr);
               }
+            } else {
+              // There can be a race condition between the clock advances and a new delayed
+              // message getting posted.
+              // To protect against this, ensure the next call to nativePollOnce does not block.
+              // In the worst case this will just result in an extra no-op loopOnce for the Looper
+              // thread
+              pendingWake = true;
             }
-            updateListener();
           }
+          updateListener();
         };
 
     ShadowPausedSystemClock.addStaticListener(clockListener);
@@ -109,7 +105,7 @@ public class ShadowPausedMessageQueue extends ShadowMessageQueue {
     ShadowPausedSystemClock.removeListener(q.clockListener);
   }
 
-  @Implementation(minSdk = M)
+  @Implementation
   protected void nativePollOnce(long ptr, int timeoutMillis) {
     synchronized (poller) {
       isPolling = true;
@@ -143,7 +139,7 @@ public class ShadowPausedMessageQueue extends ShadowMessageQueue {
     }
   }
 
-  @Implementation(minSdk = M)
+  @Implementation
   protected static boolean nativeIsPolling(long ptr) {
     ShadowPausedMessageQueue sq = nativeQueueRegistry.getNativeObject(ptr);
     synchronized (sq.poller) {
@@ -152,7 +148,7 @@ public class ShadowPausedMessageQueue extends ShadowMessageQueue {
   }
 
   /** Exposes the API23+_isIdle method to older platforms */
-  @Implementation(minSdk = 23)
+  @Implementation
   public boolean isIdle() {
     return reflector(MessageQueueReflector.class, realQueue).isIdle();
   }
@@ -229,22 +225,20 @@ public class ShadowPausedMessageQueue extends ShadowMessageQueue {
     return reflector(MessageQueueReflector.class, realQueue).getMessages();
   }
 
-  @Implementation(minSdk = M)
+  @Implementation
   protected boolean isPolling() {
     synchronized (poller) {
       return isPolling;
     }
   }
 
-  @Implementation
+  @Filter(order = Order.AFTER)
   protected void quit(boolean allowed) {
-    reflector(MessageQueueReflector.class, realQueue).quit(allowed);
     ShadowPausedSystemClock.removeListener(clockListener);
   }
 
-  @Implementation
+  @Filter(order = Order.AFTER)
   protected void removeSyncBarrier(int token) {
-    reflector(MessageQueueReflector.class, realQueue).removeSyncBarrier(token);
     updateListener();
   }
 
@@ -379,12 +373,12 @@ public class ShadowPausedMessageQueue extends ShadowMessageQueue {
    * instead an uncaught exception puts the message queue into an error state, where any future
    * interaction will rethrow the exception.
    */
-  void setUncaughtException(Exception e) {
+  void setUncaughtException(Throwable e) {
     this.uncaughtExceptionRef.set(e);
   }
 
   void checkQueueState() {
-    Exception uncaughtException = uncaughtExceptionRef.get();
+    Throwable uncaughtException = uncaughtExceptionRef.get();
     if (uncaughtException != null) {
       throw new IllegalStateException(
           "Looper thread has died due to an uncaught exception", uncaughtException);
@@ -394,8 +388,6 @@ public class ShadowPausedMessageQueue extends ShadowMessageQueue {
   /** Accessor interface for {@link MessageQueue}'s internals. */
   @ForType(MessageQueue.class)
   private interface MessageQueueReflector {
-    @Direct
-    void __constructor__(boolean quitAllowed);
 
     @Direct
     boolean enqueueMessage(Message msg, long when);
@@ -418,9 +410,6 @@ public class ShadowPausedMessageQueue extends ShadowMessageQueue {
     @Accessor("mPtr")
     void setPtr(long ptr);
 
-    @Direct
-    void quit(boolean b);
-
     @Accessor("mLast")
     void setLast(Message msg);
 
@@ -436,9 +425,6 @@ public class ShadowPausedMessageQueue extends ShadowMessageQueue {
 
     @Direct
     Message peekLastMessageForTest();
-
-    @Direct
-    void removeSyncBarrier(int token);
 
     @Direct
     Long peekWhenForTest();

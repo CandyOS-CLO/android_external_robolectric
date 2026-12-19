@@ -1,7 +1,9 @@
 package org.robolectric.android.internal;
 
+import static android.os.Build.VERSION_CODES.BAKLAVA;
 import static android.os.Build.VERSION_CODES.P;
 import static android.os.Build.VERSION_CODES.Q;
+import static android.os.Build.VERSION_CODES.R;
 import static android.os.Build.VERSION_CODES.S;
 import static android.os.Build.VERSION_CODES.VANILLA_ICE_CREAM;
 import static org.robolectric.shadow.api.Shadow.newInstanceOf;
@@ -33,10 +35,12 @@ import android.provider.FontsContract;
 import android.provider.MediaStore;
 import android.util.DisplayMetrics;
 import androidx.test.platform.app.InstrumentationRegistry;
+import com.android.internal.os.ApplicationSharedMemory;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.base.Supplier;
 import com.google.common.base.Suppliers;
+import com.google.common.collect.ImmutableList;
 import java.nio.file.Path;
 import java.security.Security;
 import java.security.cert.Certificate;
@@ -45,6 +49,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.inject.Named;
 import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.HttpsURLConnection;
@@ -64,6 +69,7 @@ import org.robolectric.annotation.SQLiteMode;
 import org.robolectric.annotation.experimental.LazyApplication.LazyLoad;
 import org.robolectric.config.ConfigurationRegistry;
 import org.robolectric.fakes.FakeMediaProvider;
+import org.robolectric.internal.ClassTracker;
 import org.robolectric.internal.ShadowProvider;
 import org.robolectric.internal.TestEnvironment;
 import org.robolectric.manifest.AndroidManifest;
@@ -92,16 +98,23 @@ import org.robolectric.shadows.ShadowView;
 import org.robolectric.util.Logger;
 import org.robolectric.util.PerfStatsCollector;
 import org.robolectric.util.ReflectionHelpers;
-import org.robolectric.util.ReflectionHelpers.ClassParameter;
 import org.robolectric.util.Scheduler;
 import org.robolectric.util.TempDirectory;
 import org.robolectric.util.Util;
-import org.robolectric.versioning.AndroidVersions;
+import org.robolectric.util.reflector.Accessor;
+import org.robolectric.util.reflector.Constructor;
+import org.robolectric.util.reflector.ForType;
+import org.robolectric.util.reflector.Static;
 
 @SuppressLint("NewApi")
 public class AndroidTestEnvironment implements TestEnvironment {
 
   private static final String CONSCRYPT_PROVIDER = "Conscrypt";
+  private static final BouncyCastleProvider BOUNCY_CASTLE_PROVIDER = new BouncyCastleProvider();
+  // Cache the Conscrypt provider to avoid creating it multiple times across tests. It is
+  // initialized lazily as some platforms may not support it.
+  private static final AtomicReference<OpenSSLProvider> cachedConscryptProvider =
+      new AtomicReference<>();
 
   private final Sdk compileSdk;
 
@@ -126,7 +139,7 @@ public class AndroidTestEnvironment implements TestEnvironment {
     this.shadowProviders = shadowProviders;
     this.testEnvironmentLifecyclePlugins = lifecyclePlugins;
 
-    ReflectionHelpers.setStaticField(RuntimeEnvironment.class, "apiLevel", apiLevel);
+    reflector(RuntimeEnvironmentReflector.class).setApiLevel(apiLevel);
   }
 
   @Override
@@ -167,7 +180,12 @@ public class AndroidTestEnvironment implements TestEnvironment {
 
       Security.removeProvider(BouncyCastleProvider.PROVIDER_NAME);
       if (Security.getProvider(CONSCRYPT_PROVIDER) == null) {
-        Security.insertProviderAt(new OpenSSLProvider(), 1);
+        OpenSSLProvider conscryptProvider = cachedConscryptProvider.get();
+        if (conscryptProvider == null) {
+          conscryptProvider = createConscryptProvider();
+          cachedConscryptProvider.set(conscryptProvider);
+        }
+        Security.insertProviderAt(conscryptProvider, 1);
       }
 
       HttpsURLConnection.setDefaultHostnameVerifier(
@@ -189,7 +207,7 @@ public class AndroidTestEnvironment implements TestEnvironment {
     }
 
     if (Security.getProvider(BouncyCastleProvider.PROVIDER_NAME) == null) {
-      Security.addProvider(new BouncyCastleProvider());
+      Security.addProvider(BOUNCY_CASTLE_PROVIDER);
     }
 
     android.content.res.Configuration androidConfiguration =
@@ -221,6 +239,12 @@ public class AndroidTestEnvironment implements TestEnvironment {
 
     preloadClasses(apiLevel);
 
+    // ApplicationSharedMemory is required by some classes in Baklava and above.
+    // In real Android, this is set in ActivityThread#bindApplication
+    if (apiLevel >= BAKLAVA) {
+      ApplicationSharedMemory.setInstance(ApplicationSharedMemory.create());
+    }
+
     RuntimeEnvironment.setAndroidFrameworkJarPath(sdkJarPath);
     Bootstrap.setDisplayConfiguration(androidConfiguration, displayMetrics);
 
@@ -241,6 +265,16 @@ public class AndroidTestEnvironment implements TestEnvironment {
       // force eager load of the application
       RuntimeEnvironment.getApplication();
     }
+  }
+
+  // Remove XDH KeyPairGenerator from Conscrypt to prevent handshake failures
+  // in the JVM's TLS stack (https://github.com/robolectric/robolectric/issues/11345).
+  // Let XDH key generation fall back to the JDK, which interoperates fine with Conscrypt.
+  // TODO(hoisie): Remove when https://github.com/google/conscrypt/issues/1299 is fixed.
+  private static OpenSSLProvider createConscryptProvider() {
+    OpenSSLProvider provider = new OpenSSLProvider();
+    provider.remove("KeyPairGenerator.XDH");
+    return provider;
   }
 
   // If certain Android classes are required to be loaded in a particular order, do so here.
@@ -288,6 +322,19 @@ public class AndroidTestEnvironment implements TestEnvironment {
       Instrumentation androidInstrumentation) {
     ActivityThread activityThread = (ActivityThread) RuntimeEnvironment.getActivityThread();
 
+    // Starting in Android V and above, the native runtime does not support begin lazy-loaded, it
+    // must be loaded upfront.
+    if (shouldLoadNativeRuntime() && RuntimeEnvironment.getApiLevel() >= VANILLA_ICE_CREAM) {
+      DefaultNativeRuntimeLoader.injectAndLoad();
+    }
+
+    // Bootstrap.getConfiguration gets any potential updates to configuration via
+    // RuntimeEnvironment.setQualifiers.
+    android.content.res.Configuration androidConfiguration = Bootstrap.getConfiguration();
+    shadowActivityThread.setCompatConfiguration(androidConfiguration);
+
+    activityThread.applyConfigurationToResources(androidConfiguration);
+
     Context systemContextImpl =
         reflector(ContextImplReflector.class).createSystemContext(activityThread);
     RuntimeEnvironment.systemContext = systemContextImpl;
@@ -308,7 +355,8 @@ public class AndroidTestEnvironment implements TestEnvironment {
     ComponentName actualComponentName =
         new ComponentName(
             applicationInfo.packageName, androidInstrumentation.getClass().getSimpleName());
-    ReflectionHelpers.setField(androidInstrumentation, "mComponent", actualComponentName);
+    reflector(InstrumentationReflector.class, androidInstrumentation)
+        .setComponent(actualComponentName);
 
     // unclear why, but prior to P the processName wasn't set
     if (apiLevel < P && applicationInfo.processName == null) {
@@ -326,18 +374,7 @@ public class AndroidTestEnvironment implements TestEnvironment {
     // code in there that can be reusable, e.g: the XxxxIntentResolver code.
     ShadowActivityThread.setApplicationInfo(applicationInfo);
 
-    // Bootstrap.getConfiguration gets any potential updates to configuration via
-    // RuntimeEnvironment.setQualifiers.
-    android.content.res.Configuration androidConfiguration = Bootstrap.getConfiguration();
-    shadowActivityThread.setCompatConfiguration(androidConfiguration);
-
-    Bootstrap.setUpDisplay();
-    activityThread.applyConfigurationToResources(androidConfiguration);
-
-    Application application = ReflectionHelpers.callConstructor(applicationClass);
     RuntimeEnvironment.setConfiguredApplicationClass(applicationClass);
-
-    RuntimeEnvironment.application = application;
 
     final Class<?> appBindDataClass;
     try {
@@ -360,6 +397,24 @@ public class AndroidTestEnvironment implements TestEnvironment {
         reflector(ContextImplReflector.class).createAppContext(activityThread, loadedApk);
     ShadowPackageManager shadowPackageManager = Shadow.extract(contextImpl.getPackageManager());
     shadowPackageManager.addPackageInternal(parsedPackage);
+
+    // If we're SDK 28+ and have an AppComponentFactory, call through it if possible
+    Application application;
+    if (loadedApk != null && apiLevel >= P && loadedApk.getAppFactory() != null) {
+      try {
+        application =
+            loadedApk
+                .getAppFactory()
+                .instantiateApplication(loadedApk.getClassLoader(), applicationClass.getName());
+      } catch (ReflectiveOperationException e) {
+        throw new RuntimeException(e);
+      }
+    } else {
+      application = ReflectionHelpers.callConstructor(applicationClass);
+    }
+
+    RuntimeEnvironment.application = application;
+
     activityThreadReflector.setInitialApplication(application);
     ShadowApplication shadowApplication = Shadow.extract(application);
     shadowApplication.callAttach(contextImpl);
@@ -383,15 +438,10 @@ public class AndroidTestEnvironment implements TestEnvironment {
     // Circumvent the 'No Compatibility callbacks set!' log. See #8509
     if (apiLevel >= VANILLA_ICE_CREAM) {
       // Adds loggableChanges parameter.
-      ReflectionHelpers.callStaticMethod(
-          AppCompatCallbacks.class,
-          "install",
-          ClassParameter.from(long[].class, new long[0]),
-          ClassParameter.from(long[].class, new long[0]));
-    } else if (apiLevel >= AndroidVersions.R.SDK_INT) {
+      reflector(AppCompatCallbacksReflector.class).install(new long[0], new long[0]);
+    } else if (apiLevel >= R) {
       // Invoke the previous version.
-      ReflectionHelpers.callStaticMethod(
-          AppCompatCallbacks.class, "install", ClassParameter.from(long[].class, new long[0]));
+      reflector(AppCompatCallbacksReflector.class).install(new long[0]);
     }
 
     if (RuntimeEnvironment.getApiLevel() >= Q
@@ -514,9 +564,9 @@ public class AndroidTestEnvironment implements TestEnvironment {
     Instrumentation androidInstrumentation = pickInstrumentation();
     androidInstrumentation.runOnMainSync(
         () -> {
-          ActivityThread activityThread = ReflectionHelpers.callConstructor(ActivityThread.class);
-          ReflectionHelpers.setStaticField(
-              ActivityThread.class, "sMainThreadHandler", new Handler(Looper.getMainLooper()));
+          ActivityThread activityThread = reflector(ActivityThreadReflector.class).newInstance();
+          reflector(ActivityThreadReflector.class)
+              .setMainThreadHandler(new Handler(Looper.getMainLooper()));
           reflector(ActivityThreadReflector.class, activityThread)
               .setInstrumentation(androidInstrumentation);
           RuntimeEnvironment.setActivityThread(activityThread);
@@ -538,11 +588,23 @@ public class AndroidTestEnvironment implements TestEnvironment {
     return androidInstrumentation;
   }
 
+  private static RuntimeException combineThreadErrors(List<RuntimeException> errors) {
+    RuntimeException first = errors.get(0);
+    for (int i = 1; i < errors.size(); i++) {
+      first.addSuppressed(errors.get(i));
+    }
+    return first;
+  }
+
   @Override
   public void tearDownApplication() {
     if (RuntimeEnvironment.application != null) {
       ShadowInstrumentation.runOnMainSyncNoIdle(RuntimeEnvironment.getApplication()::onTerminate);
       ShadowInstrumentation.getInstrumentation().finish(1, new Bundle());
+    }
+    ImmutableList<RuntimeException> errors = ShadowView.getAndClear();
+    if (!errors.isEmpty()) {
+      throw combineThreadErrors(errors);
     }
   }
 
@@ -560,15 +622,19 @@ public class AndroidTestEnvironment implements TestEnvironment {
     RuntimeEnvironment.setActivityThread(null);
     RuntimeEnvironment.application = null;
     RuntimeEnvironment.systemContext = null;
-    Bootstrap.resetDisplayConfiguration();
   }
 
   @Override
   public void checkStateAfterTestFailure(Throwable t) throws Throwable {
+    ImmutableList<RuntimeException> errors = ShadowView.getAndClear();
+    if (!errors.isEmpty()) {
+      for (RuntimeException error : errors) {
+        t.addSuppressed(error);
+      }
+    }
     if (hasUnexecutedRunnables()) {
       t.addSuppressed(new UnExecutedRunnablesException());
     }
-    throw t;
   }
 
   private static final class UnExecutedRunnablesException extends Exception {
@@ -602,7 +668,7 @@ public class AndroidTestEnvironment implements TestEnvironment {
     List<Throwable> exceptions = new ArrayList<>();
     for (ShadowProvider provider : shadowProviders) {
       try {
-        provider.reset();
+        provider.reset((ClassTracker) Instrumentation.class.getClassLoader());
       } catch (Throwable e) {
         exceptions.add(e);
       }
@@ -694,5 +760,27 @@ public class AndroidTestEnvironment implements TestEnvironment {
         application.registerReceiver((BroadcastReceiver) newInstanceOf(receiverClassName), filter);
       }
     }
+  }
+
+  @ForType(RuntimeEnvironment.class)
+  interface RuntimeEnvironmentReflector {
+    @Static
+    @Accessor("apiLevel")
+    void setApiLevel(int apiLevel);
+  }
+
+  @ForType(Application.class)
+  interface ApplicationReflector {
+    @Constructor
+    Application newInstance();
+  }
+
+  @ForType(AppCompatCallbacks.class)
+  interface AppCompatCallbacksReflector {
+    @Static
+    void install(long[] loggableChanges);
+
+    @Static
+    void install(long[] loggableChanges, long[] loggableChanges2);
   }
 }

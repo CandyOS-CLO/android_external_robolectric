@@ -1,26 +1,25 @@
 package org.robolectric.shadows;
 
 import static android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE;
+import static org.robolectric.versioning.VersionCalculator.POST_CINNAMON_BUN;
 
 import android.annotation.SystemApi;
 import android.app.time.Capabilities;
 import android.app.time.Capabilities.CapabilityState;
 import android.app.time.ExternalTimeSuggestion;
 import android.app.time.TimeCapabilities;
-import android.app.time.TimeCapabilitiesAndConfig;
 import android.app.time.TimeConfiguration;
 import android.app.time.TimeManager;
-import android.app.time.TimeState;
 import android.app.time.TimeZoneCapabilities;
 import android.app.time.TimeZoneCapabilitiesAndConfig;
 import android.app.time.TimeZoneConfiguration;
-import android.app.time.TimeZoneState;
 import android.os.Build.VERSION_CODES;
 import android.os.UserHandle;
 import com.google.errorprone.annotations.InlineMe;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.Objects;
+import java.util.TimeZone;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import org.robolectric.RuntimeEnvironment;
@@ -42,17 +41,23 @@ public class ShadowTimeManager {
       "configure_auto_detection_enabled_capability";
   public static final String CONFIGURE_GEO_DETECTION_CAPABILITY =
       "configure_geo_detection_capability";
-
+  public static final String CONFIGURE_NOTIFICATIONS_ENABLED_CAPABILITY =
+      "configure_notifications_enabled_capability";
+  public static final String CONFIGURE_TIME_ZONE_OFFSET_CHANGE_NOTIFICATIONS_ENABLED_CAPABILITY =
+      "configure_time_zone_offset_change_notifications_enabled_capability";
   public static final String SET_MANUAL_TIME_ZONE_CAPABILITY = "set_manual_time_zone_capability";
   public static final String SUGGEST_MANUAL_TIME_ZONE_CAPABILITY =
       "suggest_manual_time_zone_capability";
 
+  // Time capability constants
   // Time capability constants
   public static final String CONFIGURE_TIME_AUTO_DETECTION_ENABLED_CAPABILITY =
       "configure_time_auto_detection_enabled_capability";
   public static final String SET_MANUAL_TIME_CAPABILITY = "set_manual_time_capability";
   private static TimeZoneCapabilities timeZoneCapabilities = createDefaultTimeZoneCapabilities();
   private static TimeZoneConfiguration timeZoneConfiguration;
+
+  private static TimeZone homeTimeZone;
   private static TimeCapabilities timeCapabilities = createDefaultTimeCapabilities();
   private static TimeConfiguration timeConfiguration;
   private static ExternalTimeSuggestion lastExternalTimeSuggestion;
@@ -79,7 +84,6 @@ public class ShadowTimeManager {
     timeState = state;
   }
 
-  /** Sets the {@link TimeZoneState} returned by {@link #getTimeZoneState()}. */
   public void setTimeZoneState(Object state) {
     timeZoneState = state;
   }
@@ -98,7 +102,10 @@ public class ShadowTimeManager {
           builder.setConfigureGeoDetectionEnabledCapability(value);
       case CONFIGURE_AUTO_DETECTION_ENABLED_CAPABILITY ->
           builder.setConfigureAutoDetectionEnabledCapability(value);
-
+      case CONFIGURE_NOTIFICATIONS_ENABLED_CAPABILITY ->
+          builder.setConfigureNotificationsEnabledCapability(value);
+      case CONFIGURE_TIME_ZONE_OFFSET_CHANGE_NOTIFICATIONS_ENABLED_CAPABILITY ->
+          builder.setConfigureTimeZoneOffsetChangeNotificationsEnabledCapability(value);
       case SET_MANUAL_TIME_ZONE_CAPABILITY -> builder.setSetManualTimeZoneCapability(value);
       case SUGGEST_MANUAL_TIME_ZONE_CAPABILITY -> builder.setSuggestManualTimeZoneCapability(value);
       default ->
@@ -187,13 +194,14 @@ public class ShadowTimeManager {
 
   @Implementation
   @SystemApi
-  protected TimeCapabilitiesAndConfig getTimeCapabilitiesAndConfig() {
+  protected @ClassName("android.app.time.TimeCapabilitiesAndConfig") Object
+      getTimeCapabilitiesAndConfig() throws ClassNotFoundException {
     if (timeConfiguration == null) {
       timeConfiguration = new TimeConfiguration.Builder().setAutoDetectionEnabled(true).build();
     }
 
     return ReflectionHelpers.callConstructor(
-        TimeCapabilitiesAndConfig.class,
+        Class.forName("android.app.time.TimeCapabilitiesAndConfig"),
         ClassParameter.from(TimeCapabilities.class, timeCapabilities),
         ClassParameter.from(TimeConfiguration.class, timeConfiguration));
   }
@@ -235,19 +243,19 @@ public class ShadowTimeManager {
     lastExternalTimeSuggestion = timeSuggestion;
   }
 
-  @Implementation
+  @Implementation(minSdk = UPSIDE_DOWN_CAKE)
   protected @ClassName("android.app.time.TimeState") Object getTimeState() {
     return timeState;
   }
 
-  @Implementation
+  @Implementation(minSdk = UPSIDE_DOWN_CAKE)
   protected boolean confirmTime(@ClassName("android.app.time.UnixEpochTime") Object unixEpochTime) {
     Objects.requireNonNull(unixEpochTime);
     lastConfirmedTime = unixEpochTime;
     return true;
   }
 
-  @Implementation
+  @Implementation(minSdk = UPSIDE_DOWN_CAKE)
   protected boolean setManualTime(
       @ClassName("android.app.time.UnixEpochTime") Object unixEpochTime) {
     Objects.requireNonNull(unixEpochTime);
@@ -255,19 +263,28 @@ public class ShadowTimeManager {
     return true;
   }
 
-  @Implementation
+  @Implementation(minSdk = UPSIDE_DOWN_CAKE)
   protected @ClassName("android.app.time.TimeZoneState") Object getTimeZoneState() {
     return timeZoneState;
   }
 
-  @Implementation
+  @Implementation(minSdk = UPSIDE_DOWN_CAKE)
   protected boolean confirmTimeZone(String timeZoneId) {
     Objects.requireNonNull(timeZoneId);
     lastConfirmedTimeZone = timeZoneId;
     return true;
   }
 
-  @Implementation
+  @Implementation(minSdk = POST_CINNAMON_BUN)
+  protected TimeZone getHomeTimeZone() {
+    return homeTimeZone;
+  }
+
+  public void setHomeTimeZone(TimeZone timeZone) {
+    homeTimeZone = timeZone;
+  }
+
+  @Implementation(minSdk = UPSIDE_DOWN_CAKE)
   protected boolean setManualTimeZone(String timeZoneId) {
     Objects.requireNonNull(timeZoneId);
     lastManualTimeZone = timeZoneId;
@@ -350,7 +367,9 @@ public class ShadowTimeManager {
   public static void reset() {
     timeZoneCapabilities = createDefaultTimeZoneCapabilities();
     timeZoneConfiguration = null;
+    homeTimeZone = null;
     timeCapabilities = createDefaultTimeCapabilities();
+    homeTimeZone = null;
     timeConfiguration = null;
     timeState = null;
     timeZoneState = null;

@@ -18,10 +18,8 @@ import java.io.PrintStream;
 import java.util.List;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowLog.LogItem;
 import org.robolectric.util.ReflectionHelpers;
-import org.robolectric.versioning.AndroidVersions.L;
 
 @RunWith(AndroidJUnit4.class)
 public class ShadowLogTest {
@@ -139,7 +137,6 @@ public class ShadowLogTest {
   }
 
   @Test
-  @Config(minSdk = L.SDK_INT)
   public void wtf_shouldLogAppropriately_withNewWtfHandler() {
     Throwable throwable = new Throwable();
 
@@ -300,6 +297,57 @@ public class ShadowLogTest {
     ShadowLog.setLoggable("Foo", Log.DEBUG);
     assertFalse(Log.isLoggable("Foo", Log.VERBOSE));
     ShadowLog.stream = old;
+  }
+
+  @Test
+  public void setLoggable_suppressesStreamOutputBelowLevel() {
+    final ByteArrayOutputStream bos = new ByteArrayOutputStream();
+    PrintStream old = ShadowLog.stream;
+    try {
+      ShadowLog.stream = new PrintStream(bos, /* autoFlush= */ true);
+      ShadowLog.setLoggable("Foo", Log.ERROR);
+
+      Log.w("Foo", "suppressed warning");
+      assertThat(new String(bos.toByteArray(), UTF_8)).isEmpty();
+
+      Log.e("Foo", "visible error");
+      assertThat(new String(bos.toByteArray(), UTF_8)).contains("visible error");
+
+      // Logs are still captured in the buffer regardless of the level filter
+      assertThat(ShadowLog.getLogsForTag("Foo")).hasSize(2);
+    } finally {
+      ShadowLog.stream = old;
+    }
+  }
+
+  @Test
+  public void setLoggable_doesNotAffectOtherTags() {
+    final ByteArrayOutputStream bos = new ByteArrayOutputStream();
+    PrintStream old = ShadowLog.stream;
+    try {
+      ShadowLog.stream = new PrintStream(bos, /* autoFlush= */ true);
+      ShadowLog.setLoggable("Foo", Log.ERROR);
+
+      Log.w("Bar", "other tag warning");
+      assertThat(new String(bos.toByteArray(), UTF_8)).contains("other tag warning");
+    } finally {
+      ShadowLog.stream = old;
+    }
+  }
+
+  @Test
+  public void setLoggable_allowsMessagesAtExactConfiguredLevel() {
+    final ByteArrayOutputStream bos = new ByteArrayOutputStream();
+    PrintStream old = ShadowLog.stream;
+    try {
+      ShadowLog.stream = new PrintStream(bos, /* autoFlush= */ true);
+      ShadowLog.setLoggable("Foo", Log.ERROR);
+
+      Log.e("Foo", "exact level message");
+      assertThat(new String(bos.toByteArray(), UTF_8)).contains("exact level message");
+    } finally {
+      ShadowLog.stream = old;
+    }
   }
 
   @Test

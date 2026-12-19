@@ -8,6 +8,7 @@ import static android.os.Build.VERSION_CODES.M;
 import static android.os.Build.VERSION_CODES.O;
 import static android.os.Build.VERSION_CODES.P;
 import static android.os.Build.VERSION_CODES.R;
+import static android.os.Build.VERSION_CODES.VANILLA_ICE_CREAM;
 import static com.google.common.truth.Truth.assertThat;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -19,6 +20,7 @@ import android.app.ActivityManager.AppTask;
 import android.app.ActivityManager.RecentTaskInfo;
 import android.app.Application;
 import android.app.ApplicationExitInfo;
+import android.app.ApplicationStartInfo;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.pm.ConfigurationInfo;
@@ -80,6 +82,25 @@ public class ShadowActivityManagerTest {
     assertThat(fetchedMemoryInfo.lowMemory).isTrue();
     assertThat(fetchedMemoryInfo.threshold).isEqualTo(10000);
     assertThat(fetchedMemoryInfo.totalMem).isEqualTo(55555);
+  }
+
+  @Test
+  @Config(minSdk = VERSION_CODES.UPSIDE_DOWN_CAKE)
+  public void getMemoryInfo_canGetAdvertisedMem() {
+    ActivityManager.MemoryInfo memoryInfo = new ActivityManager.MemoryInfo();
+    memoryInfo.availMem = 12345;
+    memoryInfo.lowMemory = true;
+    memoryInfo.threshold = 10000;
+    memoryInfo.totalMem = 55555;
+    memoryInfo.advertisedMem = 66666;
+    shadowActivityManager.setMemoryInfo(memoryInfo);
+    ActivityManager.MemoryInfo fetchedMemoryInfo = new ActivityManager.MemoryInfo();
+    activityManager.getMemoryInfo(fetchedMemoryInfo);
+    assertThat(fetchedMemoryInfo.availMem).isEqualTo(12345);
+    assertThat(fetchedMemoryInfo.lowMemory).isTrue();
+    assertThat(fetchedMemoryInfo.threshold).isEqualTo(10000);
+    assertThat(fetchedMemoryInfo.totalMem).isEqualTo(55555);
+    assertThat(fetchedMemoryInfo.advertisedMem).isEqualTo(66666);
   }
 
   @Test
@@ -173,6 +194,29 @@ public class ShadowActivityManagerTest {
 
     activityManager.killBackgroundProcesses("org.robolectric");
     assertThat(shadowActivityManager.getBackgroundPackage()).isEqualTo("org.robolectric");
+  }
+
+  @Test
+  public void forceStopPackage_shouldRecordPackageAsStopped() {
+    String packageName = "com.foo.bar";
+    assertThat(shadowActivityManager.isPackageForceStopped(packageName)).isFalse();
+
+    activityManager.forceStopPackage(packageName);
+    assertThat(shadowActivityManager.isPackageForceStopped(packageName)).isTrue();
+  }
+
+  @Test
+  public void forceStopPackage_shouldBeScopedToCurrentUser() {
+    String packageName = "com.foo.bar";
+    shadowOf(application).setSystemService(Context.USER_SERVICE, userManager);
+    shadowOf(userManager).addUser(10, "user-10", 0);
+    shadowOf(userManager).addUser(11, "user-11", 0);
+
+    activityManager.switchUser(10);
+    activityManager.forceStopPackage(packageName);
+
+    assertThat(shadowActivityManager.isPackageForceStoppedAsUser(packageName, 10)).isTrue();
+    assertThat(shadowActivityManager.isPackageForceStoppedAsUser(packageName, 11)).isFalse();
   }
 
   @Test
@@ -466,6 +510,38 @@ public class ShadowActivityManagerTest {
     assertThat(applicationExitInfoList.get(1).getTimestamp()).isEqualTo(123);
   }
 
+  @Config(minSdk = VANILLA_ICE_CREAM)
+  @Test
+  public void addHistoricalProcessStartReason_builderWorks() {
+    shadowActivityManager.addHistoricalProcessStartReason(
+        ShadowActivityManager.ApplicationStartInfoBuilder.newBuilder()
+            .setReason(ApplicationStartInfo.START_REASON_LAUNCHER)
+            .setPid(123)
+            .setProcessName("com.example")
+            .build());
+
+    List<ApplicationStartInfo> startInfos =
+        activityManager.getHistoricalProcessStartReasons(/* maxNum= */ 1);
+
+    assertThat(startInfos).hasSize(1);
+    assertThat(startInfos.get(0).getReason()).isEqualTo(ApplicationStartInfo.START_REASON_LAUNCHER);
+    assertThat(startInfos.get(0).getPid()).isEqualTo(123);
+    assertThat(startInfos.get(0).getProcessName()).isEqualTo("com.example");
+  }
+
+  @Config(minSdk = VANILLA_ICE_CREAM)
+  @Test
+  public void addHistoricalProcessStartReason_intOverloadWorks() {
+    shadowActivityManager.addHistoricalProcessStartReason(
+        ApplicationStartInfo.START_REASON_LAUNCHER);
+
+    List<ApplicationStartInfo> startInfos =
+        activityManager.getHistoricalProcessStartReasons(/* maxNum= */ 1);
+
+    assertThat(startInfos).hasSize(1);
+    assertThat(startInfos.get(0).getReason()).isEqualTo(ApplicationStartInfo.START_REASON_LAUNCHER);
+  }
+
   @Test
   public void getDeviceConfigurationInfo_returnsValueSet() {
     ConfigurationInfo configurationInfo = new ConfigurationInfo();
@@ -497,6 +573,16 @@ public class ShadowActivityManagerTest {
         LocaleList.forLanguageTags(Locale.CANADA.toLanguageTag()));
 
     assertThat(shadowActivityManager.getDeviceLocales().get(0)).isEqualTo(Locale.CANADA);
+  }
+
+  @Test
+  @Config(minSdk = VERSION_CODES.R)
+  public void testAppNotResponding() {
+    assertThat(shadowActivityManager.getAppNotRespondingReason()).isNull();
+
+    shadowActivityManager.appNotResponding("Operation takes too long");
+    assertThat(shadowActivityManager.getAppNotRespondingReason())
+        .isEqualTo("Operation takes too long");
   }
 
   private void addApplicationExitInfo(int pid) {

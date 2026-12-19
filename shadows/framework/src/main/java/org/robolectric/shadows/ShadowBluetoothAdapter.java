@@ -3,7 +3,6 @@ package org.robolectric.shadows;
 import static android.bluetooth.BluetoothAdapter.STATE_ON;
 import static android.content.pm.PackageManager.PERMISSION_GRANTED;
 import static android.os.Build.VERSION_CODES.BAKLAVA;
-import static android.os.Build.VERSION_CODES.M;
 import static android.os.Build.VERSION_CODES.O;
 import static android.os.Build.VERSION_CODES.Q;
 import static android.os.Build.VERSION_CODES.R;
@@ -14,7 +13,7 @@ import static android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE;
 import static android.os.Build.VERSION_CODES.VANILLA_ICE_CREAM;
 import static org.robolectric.Shadows.shadowOf;
 import static org.robolectric.util.reflector.Reflector.reflector;
-import static org.robolectric.versioning.VersionCalculator.POST_BAKLAVA;
+import static org.robolectric.versioning.VersionCalculator.CINNAMON_BUN;
 
 import android.app.ActivityThread;
 import android.app.PendingIntent;
@@ -32,7 +31,6 @@ import android.bluetooth.le.BluetoothLeAdvertiser;
 import android.bluetooth.le.BluetoothLeScanner;
 import android.content.Context;
 import android.os.Binder;
-import android.os.Build;
 import android.os.Build.VERSION_CODES;
 import android.os.IBinder;
 import android.os.IInterface;
@@ -337,7 +335,7 @@ public class ShadowBluetoothAdapter {
   }
 
   /** When true, overrides the value of {@link #getLeState}. By default, this is false. */
-  @Implementation(minSdk = M)
+  @Implementation
   protected boolean isBleScanAlwaysAvailable() {
     return isBleScanAlwaysAvailable;
   }
@@ -348,7 +346,7 @@ public class ShadowBluetoothAdapter {
    * <p>LE is enabled if either Bluetooth or BLE scans are enabled. LE is always off if Airplane
    * Mode is enabled.
    */
-  @Implementation(minSdk = M)
+  @Implementation
   public int getLeState() {
     if (isAirplaneMode()) {
       return BluetoothAdapter.STATE_OFF;
@@ -367,9 +365,7 @@ public class ShadowBluetoothAdapter {
 
   /**
    * True if either Bluetooth is enabled or BLE scanning is available. Always false if Airplane Mode
-   * is enabled. When false, BLE scans will fail. @Implementation(minSdk = M) protected boolean
-   * isLeEnabled() { if (isAirplaneMode()) { return false; } return isEnabled() ||
-   * isBleScanAlwaysAvailable(); }
+   * is enabled. When false, BLE scans will fail.
    */
   private static boolean isAirplaneMode() {
     Context context = RuntimeEnvironment.getApplication();
@@ -384,7 +380,7 @@ public class ShadowBluetoothAdapter {
 
   @Implementation
   protected boolean startLeScan(UUID[] serviceUuids, LeScanCallback callback) {
-    if (Build.VERSION.SDK_INT >= M && !realAdapter.isLeEnabled()) {
+    if (!realAdapter.isLeEnabled()) {
       return false;
     }
 
@@ -709,7 +705,7 @@ public class ShadowBluetoothAdapter {
     return null;
   }
 
-  @Implementation(minSdk = POST_BAKLAVA)
+  @Implementation(minSdk = CINNAMON_BUN)
   protected void getProfile(
       int profile, @ClassName("android.bluetooth.IBluetoothProfileCallback") Object callback) {
     IBinder binder = getProfile(profile);
@@ -748,7 +744,7 @@ public class ShadowBluetoothAdapter {
   }
 
   /** Returns the last value of {@link #setIsLeCodedPhySupported}, defaulting to true. */
-  @Implementation(minSdk = UPSIDE_DOWN_CAKE)
+  @Implementation(minSdk = O)
   protected boolean isLeCodedPhySupported() {
     return isLeCodedPhySupported;
   }
@@ -759,7 +755,7 @@ public class ShadowBluetoothAdapter {
   }
 
   /** Returns the last value of {@link #setIsLe2MPhySupported}, defaulting to true. */
-  @Implementation(minSdk = UPSIDE_DOWN_CAKE)
+  @Implementation(minSdk = O)
   protected boolean isLe2MPhySupported() {
     return isLe2MPhySupported;
   }

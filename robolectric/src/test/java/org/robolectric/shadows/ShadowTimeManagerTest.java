@@ -2,6 +2,7 @@ package org.robolectric.shadows;
 
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
+import static org.robolectric.versioning.VersionCalculator.POST_CINNAMON_BUN;
 
 import android.app.Activity;
 import android.app.time.Capabilities;
@@ -13,7 +14,9 @@ import android.app.time.TimeManager;
 import android.app.time.TimeZoneCapabilitiesAndConfig;
 import android.app.time.TimeZoneConfiguration;
 import android.os.Build;
+import android.os.UserHandle;
 import androidx.test.core.app.ApplicationProvider;
+import java.util.TimeZone;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.Assume;
 import org.junit.Rule;
@@ -35,6 +38,45 @@ public final class ShadowTimeManagerTest {
   private static final int CAPABILITY_SUPPORTED = 4;
 
   @Rule public SetSystemPropertyRule setSystemPropertyRule = new SetSystemPropertyRule();
+
+  @Test
+  @Config(minSdk = POST_CINNAMON_BUN)
+  public void getHomeTimeZone_returnsConfiguredTimeZone() {
+    TimeManager timeManager =
+        ApplicationProvider.getApplicationContext().getSystemService(TimeManager.class);
+    Assume.assumeNotNull(timeManager);
+
+    ShadowTimeManager shadowTimeManager = Shadow.extract(timeManager);
+
+    TimeZone defaultHomeTimeZone = getHomeTimeZoneThroughReflection(timeManager);
+    assertThat(defaultHomeTimeZone).isNull();
+
+    TimeZone timeZone = TimeZone.getTimeZone("America/Los_Angeles");
+    shadowTimeManager.setHomeTimeZone(timeZone);
+
+    TimeZone homeTimeZone = getHomeTimeZoneThroughReflection(timeManager);
+    assertThat(homeTimeZone).isEqualTo(timeZone);
+  }
+
+  @Test
+  @Config(minSdk = POST_CINNAMON_BUN)
+  public void reset_clearsHomeTimeZone() {
+    TimeManager timeManager =
+        ApplicationProvider.getApplicationContext().getSystemService(TimeManager.class);
+    ShadowTimeManager shadowTimeManager = Shadow.extract(timeManager);
+
+    shadowTimeManager.setHomeTimeZone(TimeZone.getTimeZone("America/Los_Angeles"));
+    ShadowTimeManager.reset();
+
+    TimeZone homeTimeZone = getHomeTimeZoneThroughReflection(timeManager);
+    assertThat(homeTimeZone).isNull();
+  }
+
+  private TimeZone getHomeTimeZoneThroughReflection(Object timeManager) {
+    // TODO: Eliminate reflection once this test compiles against a POST_CINNAMON_BUN
+    // SDK
+    return ReflectionHelpers.callInstanceMethod(timeManager, "getHomeTimeZone");
+  }
 
   @Test
   public void registeredAsSystemService() {
@@ -123,6 +165,63 @@ public final class ShadowTimeManagerTest {
   }
 
   @Test
+  public void setTimeZoneCapabilityState_updatesConfigureNotificationsEnabledCapability() {
+    TimeManager timeManager =
+        ApplicationProvider.getApplicationContext().getSystemService(TimeManager.class);
+    ShadowTimeManager shadowTimeManager = Shadow.extract(timeManager);
+
+    TimeZoneConfiguration configuration = new TimeZoneConfiguration.Builder().build();
+    timeManager.updateTimeZoneConfiguration(configuration);
+
+    shadowTimeManager.setTimeZoneCapabilityState(
+        ShadowTimeManager.CONFIGURE_NOTIFICATIONS_ENABLED_CAPABILITY, CAPABILITY_SUPPORTED);
+
+    Object capabilities = timeManager.getTimeZoneCapabilitiesAndConfig().getCapabilities();
+
+    // Use reflection to call getters as these methods might not be available on all SDK levels
+    // supported by this shadow. Check if the method exists before calling it to avoid
+    // NoSuchMethodError on older SDKs.
+    if (!ReflectionHelpers.hasMethod(
+        capabilities.getClass(), "getConfigureNotificationsEnabledCapability")) {
+      return; // Method not available on this SDK level, ignore.
+    }
+    int value =
+        ReflectionHelpers.callInstanceMethod(
+            capabilities, "getConfigureNotificationsEnabledCapability");
+    assertThat(value).isEqualTo(CAPABILITY_SUPPORTED);
+  }
+
+  @Test
+  public void
+      setTimeZoneCapabilityState_updatesConfigureTimeZoneOffsetChangeNotificationsEnabledCapability() {
+    TimeManager timeManager =
+        ApplicationProvider.getApplicationContext().getSystemService(TimeManager.class);
+    ShadowTimeManager shadowTimeManager = Shadow.extract(timeManager);
+
+    TimeZoneConfiguration configuration = new TimeZoneConfiguration.Builder().build();
+    timeManager.updateTimeZoneConfiguration(configuration);
+
+    shadowTimeManager.setTimeZoneCapabilityState(
+        ShadowTimeManager.CONFIGURE_TIME_ZONE_OFFSET_CHANGE_NOTIFICATIONS_ENABLED_CAPABILITY,
+        CAPABILITY_SUPPORTED);
+
+    Object capabilities = timeManager.getTimeZoneCapabilitiesAndConfig().getCapabilities();
+
+    // Use reflection to call getters as these methods might not be available on all SDK levels
+    // supported by this shadow. Check if the method exists before calling it to avoid
+    // NoSuchMethodError on older SDKs.
+    if (!ReflectionHelpers.hasMethod(
+        capabilities.getClass(),
+        "getConfigureTimeZoneOffsetChangeNotificationsEnabledCapability")) {
+      return; // Method not available on this SDK level, ignore.
+    }
+    int value =
+        ReflectionHelpers.callInstanceMethod(
+            capabilities, "getConfigureTimeZoneOffsetChangeNotificationsEnabledCapability");
+    assertThat(value).isEqualTo(CAPABILITY_SUPPORTED);
+  }
+
+  @Test
   @Config(maxSdk = Build.VERSION_CODES.S_V2)
   public void classInitialization_onOlderSdk_doesNotCrash() {
     TimeManager timeManager =
@@ -136,7 +235,7 @@ public final class ShadowTimeManagerTest {
 
   @Test
   @Config(minSdk = Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
-  public void setTimeCapabilityState_updatesTimeCapabilities() {
+  public void setTimeCapabilityState_updatesTimeCapabilities() throws Exception {
     TimeManager timeManager =
         ApplicationProvider.getApplicationContext().getSystemService(TimeManager.class);
     ShadowTimeManager shadowTimeManager = Shadow.extract(timeManager);
@@ -145,8 +244,7 @@ public final class ShadowTimeManagerTest {
         ShadowTimeManager.CONFIGURE_TIME_AUTO_DETECTION_ENABLED_CAPABILITY, CAPABILITY_SUPPORTED);
 
     assertThat(
-            shadowTimeManager
-                .getTimeCapabilitiesAndConfig()
+            ((TimeCapabilitiesAndConfig) shadowTimeManager.getTimeCapabilitiesAndConfig())
                 .getCapabilities()
                 .getConfigureAutoDetectionEnabledCapability())
         .isEqualTo(CAPABILITY_SUPPORTED);
@@ -308,7 +406,7 @@ public final class ShadowTimeManagerTest {
 
   @Test
   @Config(minSdk = Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
-  public void reset_restoresDefaultState() {
+  public void reset_restoresDefaultState() throws Exception {
     TimeManager timeManager =
         ApplicationProvider.getApplicationContext().getSystemService(TimeManager.class);
     ShadowTimeManager shadowTimeManager = Shadow.extract(timeManager);
@@ -323,15 +421,14 @@ public final class ShadowTimeManagerTest {
 
     // 2. Capture default values
     int defaultAutoTimeCapability =
-        shadowTimeManager
-            .getTimeCapabilitiesAndConfig()
+        ((TimeCapabilitiesAndConfig) shadowTimeManager.getTimeCapabilitiesAndConfig())
             .getCapabilities()
             .getConfigureAutoDetectionEnabledCapability();
     boolean defaultAutoTimeEnabled =
         shadowTimeManager.getTimeConfiguration().isAutoDetectionEnabled();
 
     // 3. Modify states to different values
-    shadowTimeManager.setCapabilityState(
+    shadowTimeManager.setTimeZoneCapabilityState(
         ShadowTimeManager.CONFIGURE_GEO_DETECTION_CAPABILITY, CAPABILITY_SUPPORTED);
     shadowTimeManager.setTimeCapabilityState(
         ShadowTimeManager.CONFIGURE_TIME_AUTO_DETECTION_ENABLED_CAPABILITY, CAPABILITY_SUPPORTED);
@@ -357,8 +454,7 @@ public final class ShadowTimeManagerTest {
           }
         });
     assertThat(
-            shadowTimeManager
-                .getTimeCapabilitiesAndConfig()
+            ((TimeCapabilitiesAndConfig) shadowTimeManager.getTimeCapabilitiesAndConfig())
                 .getCapabilities()
                 .getConfigureAutoDetectionEnabledCapability())
         .isEqualTo(defaultAutoTimeCapability);
@@ -431,7 +527,7 @@ public final class ShadowTimeManagerTest {
   public void timeCapabilitiesBuilder_onOlderSdk_worksFine() {
     TimeCapabilitiesBuilder builder =
         TimeCapabilitiesBuilder.newBuilder(
-            ReflectionHelpers.getStaticField(android.os.UserHandle.class, "CURRENT"));
+            ReflectionHelpers.getStaticField(UserHandle.class, "CURRENT"));
     builder.setConfigureAutoDetectionEnabledCapability(Capabilities.CAPABILITY_POSSESSED);
     builder.setSetManualTimeCapability(Capabilities.CAPABILITY_POSSESSED);
 

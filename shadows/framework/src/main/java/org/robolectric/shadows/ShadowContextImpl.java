@@ -1,10 +1,10 @@
 package org.robolectric.shadows;
 
-import static android.os.Build.VERSION_CODES.M;
 import static android.os.Build.VERSION_CODES.N;
 import static android.os.Build.VERSION_CODES.O;
 import static android.os.Build.VERSION_CODES.Q;
 import static android.os.Build.VERSION_CODES.TIRAMISU;
+import static android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE;
 import static org.robolectric.shadow.api.Shadow.directlyOn;
 import static org.robolectric.util.reflector.Reflector.reflector;
 
@@ -194,6 +194,18 @@ public class ShadowContextImpl {
         .sendBroadcastWithPermission(intent, user, receiverPermission, realContextImpl);
   }
 
+  @Implementation(minSdk = TIRAMISU)
+  @RequiresPermission(android.Manifest.permission.INTERACT_ACROSS_USERS)
+  protected void sendBroadcastAsUser(
+      @RequiresPermission Intent intent,
+      UserHandle user,
+      @Nullable String receiverPermission,
+      @Nullable Bundle options) {
+    getShadowInstrumentation()
+        .sendBroadcastWithPermission(
+            intent, user, receiverPermission, realContextImpl, options, /* resultCode= */ 0);
+  }
+
   @Implementation
   protected void sendOrderedBroadcast(Intent intent, String receiverPermission) {
     getShadowInstrumentation()
@@ -250,7 +262,7 @@ public class ShadowContextImpl {
   }
 
   /** Behaves as {@link #sendOrderedBroadcastAsUser}. Currently ignores appOp and options. */
-  @Implementation(minSdk = M)
+  @Implementation
   protected void sendOrderedBroadcastAsUser(
       Intent intent,
       UserHandle userHandle,
@@ -280,7 +292,11 @@ public class ShadowContextImpl {
 
   @Implementation
   protected int checkPermission(String permission, int pid, int uid) {
-    return getShadowInstrumentation().checkPermission(permission, pid, uid);
+    int deviceId = Context.DEVICE_ID_DEFAULT;
+    if (RuntimeEnvironment.getApiLevel() >= UPSIDE_DOWN_CAKE) {
+      deviceId = realContextImpl.getDeviceId();
+    }
+    return getShadowInstrumentation().checkPermission(permission, pid, uid, deviceId);
   }
 
   @Implementation

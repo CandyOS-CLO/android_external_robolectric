@@ -53,6 +53,7 @@ import org.robolectric.annotation.ConscryptMode;
 import org.robolectric.annotation.LooperMode;
 import org.robolectric.annotation.experimental.LazyApplication;
 import org.robolectric.annotation.experimental.LazyApplication.LazyLoad;
+import org.robolectric.internal.ClassTracker;
 import org.robolectric.internal.ShadowProvider;
 import org.robolectric.junit.rules.SetSystemPropertyRule;
 import org.robolectric.pluginapi.TestEnvironmentLifecyclePlugin;
@@ -137,10 +138,10 @@ public class AndroidTestEnvironmentTest {
       throws CertificateException, NoSuchAlgorithmException {
     bootstrapWrapper.callSetUpApplicationState();
     CertificateFactory factory = CertificateFactory.getInstance("X.509");
-    assertThat(factory.getProvider().getName()).isEqualTo("Conscrypt");
+    assertThat(factory.getProvider().getName()).isAnyOf("Conscrypt", "AndroidOpenSSL");
 
     MessageDigest digest = MessageDigest.getInstance("SHA256");
-    assertThat(digest.getProvider().getName()).isEqualTo("Conscrypt");
+    assertThat(digest.getProvider().getName()).isAnyOf("Conscrypt", "AndroidOpenSSL");
   }
 
   @Test
@@ -288,6 +289,18 @@ public class AndroidTestEnvironmentTest {
   }
 
   @Test
+  @Config(fontScale = 1.3f)
+  public void setFontScale_updatesSystemFontScale() {
+    bootstrapWrapper.callSetUpApplicationState();
+    // Trigger application creation to run installAndCreateApplication
+    ApplicationProvider.getApplicationContext();
+
+    DisplayMetrics displayMetrics = Resources.getSystem().getDisplayMetrics();
+    assertThat(Resources.getSystem().getConfiguration().fontScale).isEqualTo(1.3f);
+    assertThat(displayMetrics.scaledDensity).isEqualTo(displayMetrics.density * 1.3f);
+  }
+
+  @Test
   public void fontScaleNotSet_stillSetToDefault() {
     bootstrapWrapper.callSetUpApplicationState();
 
@@ -404,7 +417,7 @@ public class AndroidTestEnvironmentTest {
 
   private static class ThrowingShadowProvider implements ShadowProvider {
     @Override
-    public void reset() {
+    public void reset(ClassTracker classTracker) {
       throw new RuntimeException("Reset failed");
     }
 
@@ -423,7 +436,7 @@ public class AndroidTestEnvironmentTest {
     public boolean wasReset = false;
 
     @Override
-    public void reset() {
+    public void reset(ClassTracker classTracker) {
       wasReset = true;
     }
 

@@ -1,5 +1,6 @@
 package org.robolectric.shadows;
 
+import static android.os.Build.VERSION_CODES.BAKLAVA;
 import static android.os.Build.VERSION_CODES.M;
 import static android.os.Build.VERSION_CODES.N;
 import static android.os.Build.VERSION_CODES.N_MR1;
@@ -24,6 +25,7 @@ import static org.robolectric.shadows.SystemUi.systemUiForDisplay;
 import static org.robolectric.util.ReflectionHelpers.callConstructor;
 import static org.robolectric.util.ReflectionHelpers.callInstanceMethod;
 import static org.robolectric.util.reflector.Reflector.reflector;
+import static org.robolectric.versioning.VersionCalculator.CINNAMON_BUN;
 
 import android.content.ClipData;
 import android.content.Context;
@@ -74,6 +76,7 @@ import org.robolectric.shadows.ShadowInsetsState.InsetsStateReflector;
 import org.robolectric.util.ReflectionHelpers;
 import org.robolectric.util.ReflectionHelpers.ClassParameter;
 import org.robolectric.util.reflector.Accessor;
+import org.robolectric.util.reflector.Constructor;
 import org.robolectric.util.reflector.ForType;
 import org.robolectric.util.reflector.Static;
 
@@ -150,6 +153,7 @@ public class ShadowWindowManagerGlobal {
                   windowSessionDelegate.remove(args);
                   return null;
                 case "relayout":
+                case "relayout2":
                   return windowSessionDelegate.relayout(args);
                 case "getInTouchMode":
                   return windowSessionDelegate.getInTouchMode();
@@ -209,6 +213,27 @@ public class ShadowWindowManagerGlobal {
     List<View> getWindowViews();
   }
 
+  @ForType(className = "android.view.AddWindowResult")
+  interface AddWindowResultReflector {
+    @Constructor
+    Object newInstance();
+
+    @Accessor("relayoutResult")
+    WindowRelayoutResult getRelayoutResult();
+
+    @Accessor("relayoutResult")
+    void setRelayoutResult(WindowRelayoutResult relayoutResult);
+
+    @Accessor("returnCode")
+    void setReturnCode(int returnCode);
+
+    @Accessor("appVisible")
+    void setAppVisible(boolean appVisible);
+
+    @Accessor("inTouchMode")
+    void setInTouchMode(boolean inTouchMode);
+  }
+
   /**
    * Delegate for {@link IWindowSession} that contains methods to intercept calls to the underlying
    * {@link IWindowSession} and track window state.
@@ -226,7 +251,7 @@ public class ShadowWindowManagerGlobal {
     @Nullable protected ClipData lastDragClipData;
     @Nullable public List<Rect> systemGestureExclusionRects;
 
-    protected int addToDisplay(Object[] args) {
+    protected Object addToDisplay(Object[] args) {
       int sdk = getApiLevel();
       WindowInfo windowInfo = windows.computeIfAbsent((IWindow) args[0], id -> new WindowInfo());
       int displayId = (int) args[sdk <= R ? 4 : 3];
@@ -246,6 +271,8 @@ public class ShadowWindowManagerGlobal {
       }
       Rect[] rects = findAll(Rect.class, args);
       int rectIdx = 0;
+      Object addWindowResult = null;
+      AddWindowResultReflector addWindowResultReflector = null;
       if (sdk <= R) {
         configureWindowFrames(
             windowInfo,
@@ -257,15 +284,26 @@ public class ShadowWindowManagerGlobal {
             /* outStableInsets= */ rects[rectIdx],
             /* outInsetsState= */ sdk >= Q ? findFirst(InsetsState.class, args) : null);
       } else { // post insets migration
-        Optional<WindowRelayoutResult> layout =
-            sdk >= VANILLA_ICE_CREAM
-                ? findFirstOpt(WindowRelayoutResult.class, args)
-                : Optional.empty();
+        Optional<WindowRelayoutResult> layout = Optional.empty();
+        if (sdk > CINNAMON_BUN) {
+          addWindowResult = reflector(AddWindowResultReflector.class).newInstance();
+          addWindowResultReflector = reflector(AddWindowResultReflector.class, addWindowResult);
+          addWindowResultReflector.setRelayoutResult(new WindowRelayoutResult());
+          Configuration configuration =
+              RuntimeEnvironment.getApplication().getResources().getConfiguration();
+          addWindowResultReflector
+              .getRelayoutResult()
+              .mergedConfiguration
+              .setConfiguration(configuration, configuration);
+          layout = Optional.of(addWindowResultReflector.getRelayoutResult());
+        } else if (sdk >= VANILLA_ICE_CREAM) {
+          layout = findFirstOpt(WindowRelayoutResult.class, args);
+        }
         configureWindowFrames(
             windowInfo,
             /* inAttrs= */ (WindowManager.LayoutParams) args[1],
             /* requestedSize= */ null,
-            /* outFrame= */ null,
+            /* outFrame= */ layout.isPresent() ? layout.get().frames.frame : null,
             /* outContentInsets= */ null,
             /* outVisibleInsets= */ null,
             /* outStableInsets= */ null,
@@ -292,6 +330,12 @@ public class ShadowWindowManagerGlobal {
         }
       }
       res |= inTouchMode ? ADD_FLAG_IN_TOUCH_MODE : 0;
+      if (addWindowResultReflector != null) {
+        addWindowResultReflector.setReturnCode(res);
+        addWindowResultReflector.setAppVisible((res & ADD_FLAG_APP_VISIBLE) != 0);
+        addWindowResultReflector.setInTouchMode((res & ADD_FLAG_IN_TOUCH_MODE) != 0);
+        return addWindowResult;
+      }
       return res;
     }
 
@@ -310,12 +354,15 @@ public class ShadowWindowManagerGlobal {
 
       // Simulate initializing the SurfaceControl member object, which happens during this method.
       if (sdk >= Q) {
-        SurfaceControl surfaceControl =
-            sdk >= VANILLA_ICE_CREAM
-                    && ReflectionHelpers.hasField(WindowRelayoutResult.class, "surfaceControl")
-                ? ReflectionHelpers.getField(windowLayoutResult, "surfaceControl")
-                : findFirst(SurfaceControl.class, args);
-        Shadow.<ShadowSurfaceControl>extract(surfaceControl).initializeNativeObject();
+        SurfaceControl surfaceControl = null;
+        if (sdk >= VANILLA_ICE_CREAM && sdk <= BAKLAVA && windowLayoutResult != null) {
+          surfaceControl = ReflectionHelpers.getField(windowLayoutResult, "surfaceControl");
+        } else {
+          surfaceControl = findFirstOpt(SurfaceControl.class, args).orElse(null);
+        }
+        if (surfaceControl != null) {
+          Shadow.<ShadowSurfaceControl>extract(surfaceControl).initializeNativeObject();
+        }
       }
 
       IWindow window = (IWindow) args[0];
@@ -694,6 +741,15 @@ public class ShadowWindowManagerGlobal {
 
   private static <T> T findFirst(Class<T> type, Object[] args) {
     return type.cast(stream(args).filter(type::isInstance).findFirst().get());
+  }
+
+  private static Object findFirst(String typeClassName, Object[] args) {
+    for (Object arg : args) {
+      if (arg != null && arg.getClass().getName().equals(typeClassName)) {
+        return arg;
+      }
+    }
+    throw new IllegalStateException("Could not find arg of type " + typeClassName);
   }
 
   private static <T> Optional<T> findFirstOpt(Class<T> type, Object[] args) {

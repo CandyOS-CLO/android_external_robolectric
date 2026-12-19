@@ -14,12 +14,15 @@ import static androidx.test.core.app.ApplicationProvider.getApplicationContext;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 import static org.robolectric.Shadows.shadowOf;
+import static org.robolectric.util.reflector.Reflector.reflector;
+import static org.robolectric.versioning.VersionCalculator.CINNAMON_BUN;
 
 import android.app.Activity;
 import android.app.Application;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Build.VERSION;
+import android.os.DeadObjectException;
 import android.os.Handler;
 import android.os.Looper;
 import android.telephony.SubscriptionInfo;
@@ -38,6 +41,7 @@ import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.junit.rules.SetSystemPropertyRule;
 import org.robolectric.shadows.ShadowSubscriptionManager.SubscriptionInfoBuilder;
+import org.robolectric.util.reflector.ForType;
 
 /** Test for {@link ShadowSubscriptionManager}. */
 @RunWith(AndroidJUnit4.class)
@@ -182,6 +186,8 @@ public class ShadowSubscriptionManagerTest {
     shadowOf(subscriptionManager)
         .addOnSubscriptionsChangedListener(new Handler(Looper.getMainLooper())::post, listener);
 
+    ShadowLooper.idleMainLooper();
+
     assertThat(listener.subscriptionChangedCount).isEqualTo(1);
   }
 
@@ -194,6 +200,8 @@ public class ShadowSubscriptionManagerTest {
     shadowOf(subscriptionManager)
         .setActiveSubscriptionInfos(
             SubscriptionInfoBuilder.newBuilder().setId(123).buildSubscriptionInfo());
+
+    ShadowLooper.idleMainLooper();
 
     assertThat(listener.subscriptionChangedCount).isEqualTo(2);
   }
@@ -687,6 +695,32 @@ public class ShadowSubscriptionManagerTest {
   }
 
   @Test
+  @Config(minSdk = CINNAMON_BUN)
+  public void setIsPrivateNetwork_shouldReturnFalse() {
+    SubscriptionInfo sub =
+        ShadowSubscriptionManager.SubscriptionInfoBuilder.newBuilder()
+            .setIsPrivateNetwork(false)
+            .buildSubscriptionInfo();
+
+    boolean result = reflector(SubscriptionInfoReflector.class, sub).isPrivateNetwork();
+
+    assertThat(result).isFalse();
+  }
+
+  @Test
+  @Config(minSdk = CINNAMON_BUN)
+  public void setIsPrivateNetwork_shouldReturnTrue() {
+    SubscriptionInfo sub =
+        ShadowSubscriptionManager.SubscriptionInfoBuilder.newBuilder()
+            .setIsPrivateNetwork(true)
+            .buildSubscriptionInfo();
+
+    boolean result = reflector(SubscriptionInfoReflector.class, sub).isPrivateNetwork();
+
+    assertThat(result).isTrue();
+  }
+
+  @Test
   @Config(minSdk = Q)
   public void
       setOpportunistic_activeSubscription_isNotOpportunistic_shouldUpdateSubscriptionInfo() {
@@ -904,5 +938,60 @@ public class ShadowSubscriptionManagerTest {
 
       assertThat(applicationDefaultSubscriptionInfo).isEqualTo(activityDefaultSubscriptionInfo);
     }
+  }
+
+  @Test
+  @Config(minSdk = TIRAMISU)
+  public void getPhoneNumber_shouldThrowCustomException() {
+    ShadowSubscriptionManager shadowSubscriptionManager = shadowOf(subscriptionManager);
+    shadowSubscriptionManager.setThrowException(new RuntimeException("Test failure"));
+
+    assertThrows(RuntimeException.class, () -> shadowSubscriptionManager.getPhoneNumber(1));
+  }
+
+  @Test
+  @Config(minSdk = TIRAMISU)
+  public void getPhoneNumber_shouldPreserveDeadObjectExceptionCause() {
+    ShadowSubscriptionManager shadowSubscriptionManager = shadowOf(subscriptionManager);
+    DeadObjectException cause = new DeadObjectException();
+    shadowSubscriptionManager.setThrowException(new RuntimeException("IPC failure", cause));
+
+    RuntimeException thrown =
+        assertThrows(RuntimeException.class, () -> shadowSubscriptionManager.getPhoneNumber(1));
+    assertThat(thrown).hasMessageThat().isEqualTo("IPC failure");
+    assertThat(thrown).hasCauseThat().isSameInstanceAs(cause);
+  }
+
+  @Test
+  public void getActiveSubscriptionInfo_shouldThrowCustomException() {
+    ShadowSubscriptionManager shadowSubscriptionManager = shadowOf(subscriptionManager);
+    shadowSubscriptionManager.setThrowException(new RuntimeException("Test failure"));
+
+    assertThrows(
+        RuntimeException.class, () -> shadowSubscriptionManager.getActiveSubscriptionInfo(1));
+  }
+
+  @Test
+  public void getActiveSubscriptionInfoList_shouldThrowCustomException() {
+    ShadowSubscriptionManager shadowSubscriptionManager = shadowOf(subscriptionManager);
+    shadowSubscriptionManager.setThrowException(new RuntimeException("Test failure"));
+
+    assertThrows(
+        RuntimeException.class, () -> shadowSubscriptionManager.getActiveSubscriptionInfoList());
+  }
+
+  @Test
+  public void getActiveSubscriptionInfoForSimSlotIndex_shouldThrowCustomException() {
+    ShadowSubscriptionManager shadowSubscriptionManager = shadowOf(subscriptionManager);
+    shadowSubscriptionManager.setThrowException(new RuntimeException("Test failure"));
+
+    assertThrows(
+        RuntimeException.class,
+        () -> shadowSubscriptionManager.getActiveSubscriptionInfoForSimSlotIndex(1));
+  }
+
+  @ForType(SubscriptionInfo.class)
+  private interface SubscriptionInfoReflector {
+    boolean isPrivateNetwork();
   }
 }

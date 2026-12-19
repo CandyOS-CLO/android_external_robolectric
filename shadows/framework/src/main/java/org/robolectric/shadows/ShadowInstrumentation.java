@@ -37,12 +37,13 @@ import android.os.Looper;
 import android.os.Process;
 import android.os.UserHandle;
 import android.text.TextUtils;
-import android.util.Pair;
+import com.google.auto.value.AutoValue;
 import com.google.common.collect.ImmutableList;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -66,7 +67,8 @@ import org.robolectric.shadows.ShadowActivity.IntentForResult;
 import org.robolectric.shadows.ShadowApplication.Wrapper;
 import org.robolectric.util.Logger;
 import org.robolectric.util.ReflectionHelpers;
-import org.robolectric.util.ReflectionHelpers.ClassParameter;
+import org.robolectric.util.reflector.Accessor;
+import org.robolectric.util.reflector.Constructor;
 import org.robolectric.util.reflector.Direct;
 import org.robolectric.util.reflector.ForType;
 import org.robolectric.util.reflector.WithType;
@@ -74,7 +76,7 @@ import org.robolectric.util.reflector.WithType;
 @Implements(Instrumentation.class)
 public class ShadowInstrumentation {
 
-  @RealObject private Instrumentation realObject;
+  @RealObject protected Instrumentation realObject;
 
   private final List<Intent> startedActivities = Collections.synchronizedList(new ArrayList<>());
   private final List<IntentForResult> startedActivitiesForResults =
@@ -97,8 +99,8 @@ public class ShadowInstrumentation {
   @GuardedBy("itself")
   private final List<Wrapper> registeredReceivers = new ArrayList<>();
 
-  // map of pid+uid to granted permissions
-  private final Map<Pair<Integer, Integer>, Set<String>> grantedPermissionsMap =
+  // map of PermissionKey to granted permissions
+  private final Map<PermissionKey, Set<String>> grantedPermissionsMap =
       Collections.synchronizedMap(new HashMap<>());
   private boolean unbindServiceShouldThrowIllegalArgument = false;
   private SecurityException exceptionForBindService = null;
@@ -106,7 +108,7 @@ public class ShadowInstrumentation {
   private final Map<Intent.FilterComparison, ServiceConnectionDataWrapper>
       serviceConnectionDataForIntent = Collections.synchronizedMap(new HashMap<>());
   // default values for bindService
-  private ServiceConnectionDataWrapper defaultServiceConnectionData =
+  protected ServiceConnectionDataWrapper defaultServiceConnectionData =
       new ServiceConnectionDataWrapper(null, null);
   private final List<String> unbindableActions = Collections.synchronizedList(new ArrayList<>());
   private final List<ComponentName> unbindableComponents =
@@ -229,12 +231,10 @@ public class ShadowInstrumentation {
       // automation connection and to the accessibility service, neither of which exist in
       // Robolectric.
       uiAutomation =
-          ReflectionHelpers.callConstructor(
-              UiAutomation.class,
-              ClassParameter.from(Looper.class, Looper.getMainLooper()),
-              ClassParameter.from(
-                  IUiAutomationConnection.class,
-                  ReflectionHelpers.createNullProxy(IUiAutomationConnection.class)));
+          reflector(UiAutomationReflector.class)
+              .newInstance(
+                  Looper.getMainLooper(),
+                  ReflectionHelpers.createNullProxy(IUiAutomationConnection.class));
     }
     return uiAutomation;
   }
@@ -534,11 +534,8 @@ public class ShadowInstrumentation {
   }
 
   private void sortByPriority(List<Wrapper> wrappers) {
-    Collections.sort(
-        wrappers,
-        (o1, o2) ->
-            Integer.compare(
-                o2.getIntentFilter().getPriority(), o1.getIntentFilter().getPriority()));
+    wrappers.sort(
+        Comparator.<Wrapper>comparingInt(w -> w.getIntentFilter().getPriority()).reversed());
   }
 
   List<Intent> getBroadcastIntents() {
@@ -687,7 +684,7 @@ public class ShadowInstrumentation {
     }
     final Intent.FilterComparison filterComparison = new Intent.FilterComparison(intent);
     final ServiceConnectionDataWrapper serviceConnectionDataWrapper =
-        serviceConnectionDataForIntent.getOrDefault(filterComparison, defaultServiceConnectionData);
+        getServiceConnectionDataWrapper(intent);
     if (unbindableActions.contains(intent.getAction())
         || unbindableComponents.contains(intent.getComponent())
         || unbindableComponents.contains(
@@ -710,6 +707,11 @@ public class ShadowInstrumentation {
       serviceCallbackScheduler.schedule(onServiceConnectedRunnable);
     }
     return true;
+  }
+
+  protected ServiceConnectionDataWrapper getServiceConnectionDataWrapper(Intent intent) {
+    return serviceConnectionDataForIntent.getOrDefault(
+        new Intent.FilterComparison(intent), defaultServiceConnectionData);
   }
 
   protected void setUnbindServiceCallsOnServiceDisconnected(boolean flag) {
@@ -1003,44 +1005,57 @@ public class ShadowInstrumentation {
   }
 
   int checkPermission(String permission, int pid, int uid) {
+    return checkPermission(permission, pid, uid, Context.DEVICE_ID_DEFAULT);
+  }
+
+  int checkPermission(String permission, int pid, int uid, int deviceId) {
     if (pid == -1) {
-      for (Map.Entry<Pair<Integer, Integer>, Set<String>> entry :
-          grantedPermissionsMap.entrySet()) {
-        if (entry.getKey().second == uid && entry.getValue().contains(permission)) {
+      for (Map.Entry<PermissionKey, Set<String>> entry : grantedPermissionsMap.entrySet()) {
+        if (entry.getKey().deviceId() == deviceId
+            && entry.getKey().uid() == uid
+            && entry.getValue().contains(permission)) {
           return PERMISSION_GRANTED;
         }
       }
       return PERMISSION_DENIED;
     } else {
-      Set<String> grantedPermissionsForPidUid = grantedPermissionsMap.get(new Pair<>(pid, uid));
-      return grantedPermissionsForPidUid != null && grantedPermissionsForPidUid.contains(permission)
+      Set<String> grantedPermissions =
+          grantedPermissionsMap.get(PermissionKey.create(deviceId, pid, uid));
+      return grantedPermissions != null && grantedPermissions.contains(permission)
           ? PERMISSION_GRANTED
           : PERMISSION_DENIED;
     }
   }
 
   void grantPermissions(String... permissionNames) {
-    grantPermissions(Process.myPid(), Process.myUid(), permissionNames);
+    grantPermissions(Context.DEVICE_ID_DEFAULT, Process.myPid(), Process.myUid(), permissionNames);
   }
 
   void grantPermissions(int pid, int uid, String... permissions) {
-    Set<String> grantedPermissionsForPidUid = grantedPermissionsMap.get(new Pair<>(pid, uid));
-    if (grantedPermissionsForPidUid == null) {
-      grantedPermissionsForPidUid = new HashSet<>();
-      grantedPermissionsMap.put(new Pair<>(pid, uid), grantedPermissionsForPidUid);
-    }
-    Collections.addAll(grantedPermissionsForPidUid, permissions);
+    grantPermissions(Context.DEVICE_ID_DEFAULT, pid, uid, permissions);
+  }
+
+  void grantPermissions(int deviceId, int pid, int uid, String... permissions) {
+    PermissionKey key = PermissionKey.create(deviceId, pid, uid);
+    Set<String> grantedPermissions =
+        grantedPermissionsMap.computeIfAbsent(key, k -> new HashSet<>());
+    Collections.addAll(grantedPermissions, permissions);
   }
 
   void denyPermissions(String... permissionNames) {
-    denyPermissions(Process.myPid(), Process.myUid(), permissionNames);
+    denyPermissions(Context.DEVICE_ID_DEFAULT, Process.myPid(), Process.myUid(), permissionNames);
   }
 
   void denyPermissions(int pid, int uid, String... permissions) {
-    Set<String> grantedPermissionsForPidUid = grantedPermissionsMap.get(new Pair<>(pid, uid));
-    if (grantedPermissionsForPidUid != null) {
+    denyPermissions(Context.DEVICE_ID_DEFAULT, pid, uid, permissions);
+  }
+
+  void denyPermissions(int deviceId, int pid, int uid, String... permissions) {
+    PermissionKey key = PermissionKey.create(deviceId, pid, uid);
+    Set<String> grantedPermissions = grantedPermissionsMap.get(key);
+    if (grantedPermissions != null) {
       for (String permissionName : permissions) {
-        grantedPermissionsForPidUid.remove(permissionName);
+        grantedPermissions.remove(permissionName);
       }
     }
   }
@@ -1062,6 +1077,9 @@ public class ShadowInstrumentation {
         ComponentName component,
         @WithType("android.app.IInstrumentationWatcher") Object watcher,
         @WithType("android.app.IUiAutomationConnection") Object uiAutomationConnection);
+
+    @Accessor("mComponent")
+    void setComponent(ComponentName component);
 
     @Direct
     ActivityResult execStartActivity(
@@ -1109,11 +1127,12 @@ public class ShadowInstrumentation {
     }
   }
 
-  private static class ServiceConnectionDataWrapper {
+  /** Contains the necessary information for imitating proper Android service binding. */
+  protected static class ServiceConnectionDataWrapper {
     public final ComponentName componentNameForBindService;
     public final IBinder binderForBindService;
 
-    private ServiceConnectionDataWrapper(
+    public ServiceConnectionDataWrapper(
         ComponentName componentNameForBindService, IBinder binderForBindService) {
       this.componentNameForBindService = componentNameForBindService;
       this.binderForBindService = binderForBindService;
@@ -1181,6 +1200,26 @@ public class ShadowInstrumentation {
       requireNonNull(getInstrumentation()).runOnMainSync(runnable);
     } else {
       runnable.run();
+    }
+  }
+
+  @ForType(UiAutomation.class)
+  interface UiAutomationReflector {
+    @Constructor
+    UiAutomation newInstance(
+        Looper looper, @WithType("android.app.IUiAutomationConnection") Object connection);
+  }
+
+  @AutoValue
+  abstract static class PermissionKey {
+    abstract int deviceId();
+
+    abstract int pid();
+
+    abstract int uid();
+
+    static PermissionKey create(int deviceId, int pid, int uid) {
+      return new AutoValue_ShadowInstrumentation_PermissionKey(deviceId, pid, uid);
     }
   }
 }

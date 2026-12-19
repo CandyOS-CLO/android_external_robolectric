@@ -2,6 +2,8 @@ package org.robolectric;
 
 import com.google.auto.service.AutoService;
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.base.Supplier;
+import com.google.common.base.Suppliers;
 import com.google.common.collect.ImmutableList;
 import java.io.IOException;
 import java.io.InputStream;
@@ -46,6 +48,7 @@ import org.robolectric.internal.bytecode.SandboxClassLoader;
 import org.robolectric.internal.bytecode.ShadowMap;
 import org.robolectric.internal.bytecode.ShadowWrangler;
 import org.robolectric.manifest.AndroidManifest;
+import org.robolectric.pluginapi.MethodHandleDecorator;
 import org.robolectric.pluginapi.Sdk;
 import org.robolectric.pluginapi.SdkPicker;
 import org.robolectric.pluginapi.config.ConfigurationStrategy;
@@ -67,6 +70,10 @@ public class RobolectricTestRunner extends SandboxTestRunner {
   private static final Injector DEFAULT_INJECTOR = defaultInjector().build();
   private static final Map<ManifestIdentifier, AndroidManifest> appManifestsCache = new HashMap<>();
   private static final ImmutableList<RunListener> RUN_LISTENERS = loadRunListeners();
+
+  // Cache for build system API properties. This never changes between tests.
+  private static final Supplier<Properties> buildSystemApiPropertiesSupplier =
+      Suppliers.memoize(RobolectricTestRunner::loadBuildSystemApiProperties);
 
   static {
     // This starts up the Poller SunPKCS11-Darwin thread early, outside of any Robolectric
@@ -158,10 +165,11 @@ public class RobolectricTestRunner extends SandboxTestRunner {
    */
   @Override
   @Nonnull
-  protected ClassHandler createClassHandler(ShadowMap shadowMap, Sandbox sandbox) {
+  protected ClassHandler createClassHandler(
+      ShadowMap shadowMap, Sandbox sandbox, List<MethodHandleDecorator> decorators) {
     int apiLevel = ((AndroidSandbox) sandbox).getSdk().getApiLevel();
     AndroidSdkShadowMatcher shadowMatcher = new AndroidSdkShadowMatcher(apiLevel);
-    return classHandlerBuilder.build(shadowMap, shadowMatcher, getInterceptors());
+    return classHandlerBuilder.build(shadowMap, shadowMatcher, getInterceptors(), decorators);
   }
 
   @Override
@@ -250,6 +258,16 @@ public class RobolectricTestRunner extends SandboxTestRunner {
   @Override
   @Nonnull
   protected AndroidSandbox getSandbox(FrameworkMethod method) {
+    return getAndroidSandbox(method, /* verifySdk= */ true);
+  }
+
+  @Override
+  @Nonnull
+  protected AndroidSandbox getSandboxForSandboxMapping(FrameworkMethod method) {
+    return getAndroidSandbox(method, /* verifySdk= */ false);
+  }
+
+  private AndroidSandbox getAndroidSandbox(FrameworkMethod method, boolean verifySdk) {
     RobolectricFrameworkMethod roboMethod = (RobolectricFrameworkMethod) method;
     Sdk sdk = roboMethod.getSdk();
 
@@ -259,7 +277,9 @@ public class RobolectricTestRunner extends SandboxTestRunner {
     SQLiteMode.Mode sqliteMode = roboMethod.configuration.get(SQLiteMode.Mode.class);
     GraphicsMode.Mode graphicsMode = roboMethod.configuration.get(GraphicsMode.Mode.class);
 
-    sdk.verifySupportedSdk(method.getDeclaringClass().getName());
+    if (verifySdk) {
+      sdk.verifySupportedSdk(method.getDeclaringClass().getName());
+    }
     return sandboxManager.getAndroidSandbox(
         classLoaderConfig, sdk, resourcesMode, looperMode, sqliteMode, graphicsMode);
   }
@@ -377,10 +397,10 @@ public class RobolectricTestRunner extends SandboxTestRunner {
   }
 
   protected Properties getBuildSystemApiProperties() {
-    return staticGetBuildSystemApiProperties();
+    return buildSystemApiPropertiesSupplier.get();
   }
 
-  protected static Properties staticGetBuildSystemApiProperties() {
+  protected static Properties loadBuildSystemApiProperties() {
     try (InputStream resourceAsStream =
         RobolectricTestRunner.class.getResourceAsStream(
             "/com/android/tools/test_config.properties")) {

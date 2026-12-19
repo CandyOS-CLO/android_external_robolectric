@@ -2,8 +2,10 @@ package org.robolectric.shadows;
 
 import static org.robolectric.util.reflector.Reflector.reflector;
 
+import android.content.res.ColorStateList;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
+import org.robolectric.annotation.Filter;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.annotation.RealObject;
@@ -17,26 +19,40 @@ public class ShadowGradientDrawable extends ShadowDrawable {
 
   private int color;
   private int shape;
-  private int strokeColor;
+  private ColorStateList strokeColorStateList;
+  private float strokeDashWidth;
+  private float strokeDashGap;
   private int strokeWidth;
 
-  @Implementation
+  @Filter
   protected void setColor(int color) {
     this.color = color;
-    reflector(GradientDrawableReflector.class, realGradientDrawable).setColor(color);
   }
 
-  @Implementation
+  @Filter
   protected void setShape(int shape) {
     this.shape = shape;
-    reflector(GradientDrawableReflector.class, realGradientDrawable).setShape(shape);
   }
 
-  @Implementation
+  @Filter
+  protected void setStroke(int width, ColorStateList colorStateList) {
+    setStrokeInternal(width, colorStateList, 0f, 0f);
+  }
+
+  @Filter
+  protected void setStroke(
+      int width, ColorStateList colorStateList, float dashWidth, float dashGap) {
+    setStrokeInternal(width, colorStateList, dashWidth, dashGap);
+  }
+
+  @Filter
+  protected void setStroke(int width, int color, float dashWidth, float dashGap) {
+    setStrokeInternal(width, ColorStateList.valueOf(color), dashWidth, dashGap);
+  }
+
+  @Filter
   protected void setStroke(int width, int color) {
-    this.strokeWidth = width;
-    this.strokeColor = color;
-    reflector(GradientDrawableReflector.class, realGradientDrawable).setStroke(width, color);
+    setStrokeInternal(width, ColorStateList.valueOf(color), 0f, 0f);
   }
 
   /**
@@ -63,7 +79,27 @@ public class ShadowGradientDrawable extends ShadowDrawable {
   }
 
   public int getStrokeColor() {
-    return strokeColor;
+    return strokeColorStateList != null ? strokeColorStateList.getDefaultColor() : 0;
+  }
+
+  public ColorStateList getStrokeColorStateList() {
+    return strokeColorStateList;
+  }
+
+  public float getStrokeDashWidth() {
+    return strokeDashWidth;
+  }
+
+  public float getStrokeDashGap() {
+    return strokeDashGap;
+  }
+
+  private void setStrokeInternal(
+      int width, ColorStateList colorStateList, float dashWidth, float dashGap) {
+    this.strokeWidth = width;
+    this.strokeColorStateList = colorStateList;
+    this.strokeDashWidth = dashWidth;
+    this.strokeDashGap = dashGap;
   }
 
   @ForType(GradientDrawable.class)
@@ -77,6 +113,15 @@ public class ShadowGradientDrawable extends ShadowDrawable {
 
     @Direct
     void setShape(int shape);
+
+    @Direct
+    void setStroke(int width, ColorStateList colorStateList);
+
+    @Direct
+    void setStroke(int width, ColorStateList colorStateList, float dashWidth, float dashGap);
+
+    @Direct
+    void setStroke(int width, int color, float dashWidth, float dashGap);
 
     @Direct
     void setStroke(int width, int color);

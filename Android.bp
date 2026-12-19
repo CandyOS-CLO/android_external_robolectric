@@ -18,6 +18,7 @@ package {
         "//test/robolectric-extensions:__subpackages__",
         "//frameworks/base/packages/SettingsLib:__subpackages__",
         "//packages/apps/Settings/tests/robotests:__subpackages__",
+        "//frameworks/opt/wear/robolectric:__subpackages__",
     ],
     default_applicable_licenses: ["external_robolectric_license"],
 }
@@ -191,11 +192,6 @@ java_library_host {
         "robolectric-host-androidx-test-runner",
         "robolectric-host-org_apache_http_legacy", //TODO: remove
     ],
-
-    java_resource_dirs: [
-        "shadows/framework/src/main/resources",
-        "src/main/resources",
-    ],
 }
 
 java_host_for_device {
@@ -220,6 +216,8 @@ java_host_for_device {
         "//cts/tests/location:__pkg__",
         "//external/android_onboarding/java/com/android/onboarding/contracts/testing:__pkg__",
         "//external/android_onboarding/java/com/android/onboarding/testing:__pkg__",
+        "//external/deqp/android/package",
+        "//external/jetpack-camera-app:__subpackages__",
         "//external/mobile-data-download/javatests:__pkg__",
         "//frameworks/base/packages/CredentialManager/wear/robotests:__pkg__",
         "//frameworks/base/packages/SettingsLib/DataStore/tests:__pkg__",
@@ -241,6 +239,7 @@ java_host_for_device {
         "//frameworks/opt/localepicker/tests:__pkg__",
         "//frameworks/opt/net/wifi/libs/WifiTrackerLib/tests:__pkg__",
         "//frameworks/opt/net/wifi/libs/WifiTrackerLib/tests:__pkg__",
+        "//frameworks/opt/wear/robolectric:__pkg__",
         "//frameworks/opt/wear/robotests:__pkg__",
         "//frameworks/opt/wear/signaldetector/robotests:__pkg__",
         "//packages/apps/Car/Cluster/DirectRenderingCluster/tests/robotests:__pkg__",
@@ -255,11 +254,13 @@ java_host_for_device {
         "//packages/apps/CertInstaller/robotests:__pkg__",
         "//packages/apps/EmergencyInfo/tests/robolectric:__pkg__",
         "//packages/apps/KeyChain/robotests:__pkg__",
-        "//packages/apps/Launcher3/tests:__pkg__",
+        "//packages/apps/Launcher3/tests:__subpackages__",
         "//packages/apps/Launcher3/modules/widgetpicker/tests:__pkg__",
+        "//packages/apps/Login/app/src/test:__pkg__",
         "//packages/apps/PersonalContext/tests/multivalent:__pkg__",
         "//packages/apps/QuickAccessWallet/tests/robolectric:__pkg__",
         "//packages/apps/Settings/tests/robotests:__pkg__",
+        "//packages/apps/Stk/tests:__subpackages__",
         "//packages/apps/StorageManager/robotests:__pkg__",
         "//packages/apps/ThemePicker/tests/robotests:__pkg__",
         "//packages/apps/TV/common/tests/robotests:__pkg__",
@@ -271,10 +272,13 @@ java_host_for_device {
         "//packages/modules/Bluetooth/service:__pkg__",
         "//packages/modules/DeviceLock/DeviceLockController/tests/robolectric:__pkg__",
         "//packages/modules/DeviceLock/tests/unittests:__pkg__",
+        "//packages/modules/HealthFitness/apk/tests:__pkg__",
+        "//packages/modules/WebApp/tests:__subpackages__",
         "//packages/providers/MediaProvider/signature/tests:__pkg__",
         "//packages/services/Car/tests/CarLibTests:__pkg__",
         "//packages/services/Iwlan:__pkg__",
         "//packages/services/Mms/tests/robotests:__pkg__",
+        "//packages/services/Telephony/tests/robotests:__pkg__",
         "//platform_testing/libraries/runner:__pkg__",
         "//platform_testing/robolab/roboStandaloneProj/tests:__pkg__",
         "//prebuilts/sdk/current/aaos-libs:__pkg__",
